@@ -91,3 +91,98 @@ def test_pipeline_end_to_end_and_export(tmp_path):
     md = export.resume_markdown(lines3, a3)
     assert "- Built Python and Airflow data pipelines loading 2M rows daily" in md and "DRAFT" in md
     assert "no evidence found" in export.review_report(a3)
+
+
+# ---- parsing: Docling-style output (DOCX lists arrive as '## ...') -----------------
+DOCLING = """**JANE DOE**
+
+**Data Analyst | Business Intelligence &amp; Reporting**
+
+**jane@example.com | 555-010-0000 | Dallas, TX |** [**LinkedIn**](https://linkedin.com/in/jane)
+
+**SUMMARY**
+
+Data analyst with 7 years in BI and financial reporting across healthcare and lending.
+
+**PROFESSIONAL EXPERIENCE**
+
+**Acme Corp, TX | Data Analyst \t\t  DEC 2022 - PRESENT**
+
+## Wrote complex SQL Server queries on patient and operational data for leadership.
+
+## Automated recurring reports with Python, reducing generation time by 50%.
+
+**Globex, USA |Data Analyst \t AUG 2021 – NOV 2022**
+
+## Queried the Snowflake data warehouse to find high-value customer segments.
+
+## Short heading-like text
+
+**EDUCATION**
+
+**Master’s in Computer Science | State University, USA\t MAY 2021**
+
+**AREAS OF EXPERTISE**
+
+| **Languages &amp; Data**   | SQL, Python, R   |
+|-----------------------------|------------------|
+| **BI &amp; Visualization**  | Power BI, Tableau |
+"""
+
+
+def test_segment_docling_list_items_are_bullets_not_headings():
+    lines, bullets = segment(DOCLING)
+    texts = [b.text for b in bullets]
+    for t in ("Wrote complex SQL Server queries on patient and operational data for leadership.",
+              "Automated recurring reports with Python, reducing generation time by 50%.",
+              "Queried the Snowflake data warehouse to find high-value customer segments."):
+        b = bullets[texts.index(t)]
+        assert b.editable and b.prefix == "- "
+        assert lines[b.line_no] == "- " + t  # normalised so export is clean markdown
+    # a short '##' line is still a real heading, not a bullet
+    assert "Short heading-like text" not in texts
+
+
+def test_segment_sections_follow_job_headers():
+    _, bullets = segment(DOCLING)
+    by = {b.text: b for b in bullets}
+    assert by["Wrote complex SQL Server queries on patient and operational data for leadership."].section \
+        == "Acme Corp, TX | Data Analyst DEC 2022 - PRESENT"
+    assert by["Queried the Snowflake data warehouse to find high-value customer segments."].section \
+        .startswith("Globex")
+
+
+def test_segment_titles_and_tables_are_citable_but_not_editable():
+    _, bullets = segment(DOCLING)
+    by = {b.text: b for b in bullets}
+    degree = by["Master’s in Computer Science | State University, USA MAY 2021"]
+    assert not degree.editable
+    skills = by["Languages & Data: SQL, Python, R"]  # entity unescaped, markup stripped
+    assert not skills.editable
+    # contact line, ALL-CAPS section names and the table separator are never bullets
+    assert not any("jane@example.com" in t or t in {"SUMMARY", "EDUCATION", "JANE DOE"} or "---" in t
+                   for t in by)
+    assert not any("&amp;" in t or "**" in t for t in by)
+    assert sum(not b.editable for b in bullets) >= 4
+
+
+def test_pipeline_never_edits_non_editable_bullets():
+    calls = []
+
+    def fn(messages, info):
+        prompt = next(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))
+        if prompt.startswith("JOB DESCRIPTION"):
+            out = {"requirements": [{"text": "Python", "importance": "must", "jd_quote": "Python"}]}
+        elif prompt.startswith("REQUIREMENTS:"):
+            ids = [ln.split("]")[0][1:] for ln in prompt.splitlines()
+                   if ln.startswith("[b") and ("Python, R" in ln or "Automated recurring" in ln)]
+            out = {"matches": [{"requirement_id": "r1", "status": "strong", "bullet_ids": ids, "rationale": "x"}]}
+        else:
+            calls.append(prompt)
+            out = {"suggested": None, "rationale": "fine"}
+        return ModelResponse(parts=[TextPart(json.dumps(out))])
+
+    _, a = analyze(DOCLING, "We need Python.", FunctionModel(fn))
+    cited = a.matches[0].bullet_ids
+    assert len(cited) == 2 and any(not {b.id: b for b in a.bullets}[i].editable for i in cited)
+    assert len(calls) == 1  # only the editable bullet reached the edit step

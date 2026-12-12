@@ -14,6 +14,7 @@ class Bullet(BaseModel):
     line_no: int  # index into resume lines, used for export
     prefix: str  # list marker kept verbatim ("- ", "* ", "")
     text: str
+    editable: bool = True  # False for titles/table rows: citable as evidence, never rewritten
 
 
 # ---- LLM output shapes -------------------------------------------------------

@@ -150,6 +150,8 @@ def analyze(resume_md: str, jd_text: str, model=DEFAULT_MODEL) -> tuple[list[str
     edits: list[Edit] = []
     skipped: list[str] = []
     for bid, rids in by_bullet.items():
+        if not bmap[bid].editable:
+            continue
         b, texts = bmap[bid], [rmap[r].text for r in rids]
         try:
             s = edit.run_sync(
